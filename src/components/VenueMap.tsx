@@ -85,12 +85,8 @@ export default function VenueMap({ venues, userLat, userLng }: VenueMapProps) {
         L.marker([v.lat, v.lng]).addTo(layer).bindPopup(popup);
       });
     });
-    useEffect(() => () => {
-    mapInstanceRef.current?.remove();
-    mapInstanceRef.current = null;
-  }, []);
 
-  return () => { active = false; markers?.remove(); };
+    return () => { active = false; markers?.remove(); };
   }, [venues, userLat, userLng]);
 
   useEffect(() => () => {
