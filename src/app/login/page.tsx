@@ -18,6 +18,14 @@ export default function LoginPage() {
 
   const fullPhone = `${countryCode}${phoneNumber}`;
 
+  const formatAuthError = (err: unknown, fallback: string) => {
+    const msg = err instanceof Error ? err.message : fallback;
+    if (/^(load failed|failed to fetch|networkerror)/i.test(msg.trim())) {
+      return 'Unable to reach Supabase Auth. Verify NEXT_PUBLIC_SUPABASE_URL in Vercel and ensure your Supabase project is active (not paused).';
+    }
+    return msg;
+  };
+
   const finishLogin = () => {
     const target = new URLSearchParams(window.location.search).get('redirect') || '';
     router.replace(target === '/doctor' || /^\/location\/[a-zA-Z0-9_-]+$/.test(target) ? target : '/');
@@ -56,8 +64,7 @@ export default function LoginPage() {
 
       setStep('otp');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to send OTP code';
-      setError(msg);
+      setError(formatAuthError(err, 'Failed to send OTP code'));
     } finally {
       setLoading(false);
     }
@@ -106,8 +113,7 @@ export default function LoginPage() {
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Verification failed';
-      setError(msg);
+      setError(formatAuthError(err, 'Verification failed'));
     } finally {
       setLoading(false);
     }

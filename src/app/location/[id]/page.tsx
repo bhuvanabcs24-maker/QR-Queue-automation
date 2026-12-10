@@ -49,9 +49,7 @@ export default function LocationDetailPage() {
   const [isDemoMode, setIsDemoMode] = useState(false);
 
   useEffect(() => {
-    // Check if Supabase keys are placeholders
-    const isPlaceholder = process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('placeholder') || !process.env.NEXT_PUBLIC_SUPABASE_URL;
-    setIsDemoMode(isPlaceholder);
+    setIsDemoMode(!isSupabaseConfigured);
 
     // Initialize Auth & Location details
     checkAuthAndLoad();
@@ -78,9 +76,7 @@ export default function LocationDetailPage() {
 
     // Load Location Details
     try {
-      const isPlaceholder = process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('placeholder') || !process.env.NEXT_PUBLIC_SUPABASE_URL;
-      
-      if (isPlaceholder) {
+      if (!isSupabaseConfigured) {
         const matchedLoc = findVenueById(locationId);
         setLocation(matchedLoc ?? null);
         if (!matchedLoc) return;
@@ -205,8 +201,6 @@ export default function LocationDetailPage() {
     setError('');
 
     try {
-      const isPlaceholder = process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('placeholder') || !process.env.NEXT_PUBLIC_SUPABASE_URL;
-
       // Geofence check: if gps is success and user is outside, prevent check-in
       const isGpsSuccess = gpsStatus === 'success';
       const gpsVerified = isGpsSuccess && withinGeofence;
@@ -215,7 +209,7 @@ export default function LocationDetailPage() {
         throw new Error(`Geofence validation failed. You are ${Math.round(distanceToLocation || 0)}m away, but must be within ${location.geofence_radius_m}m.`);
       }
 
-      if (isPlaceholder || locationId.startsWith('mock-')) {
+      if (!isSupabaseConfigured || locationId.startsWith('mock-')) {
         if (localStorage.getItem('demo_active_check_in')) {
           router.push('/my-queue');
           return;

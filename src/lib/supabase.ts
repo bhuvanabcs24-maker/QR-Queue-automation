@@ -1,19 +1,36 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
-// Fallback values for building stage to prevent crash if not set yet
-const activeUrl = supabaseUrl || 'https://placeholder-project.supabase.co';
-const activeAnonKey = supabaseAnonKey || 'placeholder-anon-key';
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl &&
+  supabaseAnonKey &&
+  isValidHttpUrl(supabaseUrl) &&
+  !supabaseUrl.includes('placeholder') &&
+  !supabaseUrl.includes('your-project-ref') &&
+  !supabaseAnonKey.includes('placeholder') &&
+  !supabaseAnonKey.includes('your-anon-public-key')
+);
+
+// Fallback values for building stage or demo mode when Supabase isn't configured
+const activeUrl = isSupabaseConfigured ? supabaseUrl : 'https://placeholder-project.supabase.co';
+const activeAnonKey = isSupabaseConfigured ? supabaseAnonKey : 'placeholder-anon-key';
 
 export const supabase = createClient(activeUrl, activeAnonKey);
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && !supabaseUrl.includes('placeholder'));
-
 export const getSupabaseAdmin = () => {
-  if (!supabaseUrl || !supabaseServiceKey) {
+  if (!isSupabaseConfigured || !supabaseServiceKey || supabaseServiceKey.includes('your-service-role-key')) {
     console.warn('Supabase Admin requested but credentials (URL/service role key) are missing.');
     return null;
   }

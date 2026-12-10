@@ -5,7 +5,7 @@ import { patientHeaders } from '@/lib/queueRequest';
 import { calculateDistance } from '@/lib/geofence';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { recordUserServed } from '@/lib/venueStore';
 import { Bell, CheckCircle2, AlertTriangle, Navigation, MapPin } from 'lucide-react';
 
@@ -35,8 +35,7 @@ export default function MyQueuePage() {
   const [userDistance, setUserDistance] = useState<number | null>(null);
 
   useEffect(() => {
-    const isPlaceholder = process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('placeholder') || !process.env.NEXT_PUBLIC_SUPABASE_URL;
-    setIsDemoMode(isPlaceholder);
+    setIsDemoMode(!isSupabaseConfigured);
 
     // Request Notification permission for push alerts
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -187,9 +186,7 @@ export default function MyQueuePage() {
     setSubmittingAction(true);
 
     try {
-      const isPlaceholder = process.env.NEXT_PUBLIC_SUPABASE_URL?.includes('placeholder') || !process.env.NEXT_PUBLIC_SUPABASE_URL;
-
-      if (isPlaceholder || checkIn.id.startsWith('demo-')) {
+      if (!isSupabaseConfigured || checkIn.id.startsWith('demo-')) {
     if (actionType === 'check_out' && checkIn.created_at) {
       const elapsedMs = Date.now() - new Date(checkIn.created_at).getTime();
       const elapsedMins = Math.max(1, Math.round(elapsedMs / 60000));
