@@ -219,7 +219,7 @@ export default function LoginPage() {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loading || !userName.trim() || !phoneNumber.trim()}
+              disabled={loading}
               style={{ marginTop: '4px', padding: '14px' }}
             >
               {loading ? 'Sending Code...' : 'Send Verification OTP'} <ArrowRight size={18} />
@@ -259,7 +259,7 @@ export default function LoginPage() {
                 type="submit"
                 className="btn btn-primary"
                 style={{ flex: 2, padding: '12px' }}
-                disabled={loading || otp.length !== 6}
+                disabled={loading}
               >
                 {loading ? 'Verifying...' : 'Verify & Login'} <CheckCircle2 size={18} />
               </button>

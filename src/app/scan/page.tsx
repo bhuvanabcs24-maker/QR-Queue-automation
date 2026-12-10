@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { QrCode, AlertCircle, ArrowLeft, CheckCircle } from 'lucide-react';
-import jsQR from 'jsqr';
 
 function extractLocationId(scannedData: string): string | null {
   const text = scannedData.trim();
@@ -51,8 +50,9 @@ export default function ScanPage() {
     let centerOnly = true;
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
-    if (!video || !canvas || !ctx) return;
+    if (!video || !canvas) return;
+    let ctx: CanvasRenderingContext2D;
+    let decode: typeof import('jsqr').default;
 
     const scan = (now: number) => {
       if (cancelled || hasNavigatedRef.current) return;
@@ -68,10 +68,16 @@ export default function ScanPage() {
         const dh = Math.max(1, Math.round(height * scale));
         if (canvas.width !== dw) canvas.width = dw;
         if (canvas.height !== dh) canvas.height = dh;
-        ctx.drawImage(video, (w - width) / 2, (h - height) / 2, width, height, 0, 0, dw, dh);
-        const pixels = ctx.getImageData(0, 0, dw, dh);
-        const code = jsQR(pixels.data, dw, dh, { inversionAttempts: 'attemptBoth' });
-        if (code) openVenue(code.data);
+        try {
+          ctx.drawImage(video, (w - width) / 2, (h - height) / 2, width, height, 0, 0, dw, dh);
+          const pixels = ctx.getImageData(0, 0, dw, dh);
+          const code = decode(pixels.data, dw, dh, { inversionAttempts: 'attemptBoth' });
+          if (code) openVenue(code.data);
+        } catch {
+          streamRef.current?.getTracks().forEach(track => track.stop());
+          setCameraError('The browser could not read the camera image. Retry or enter the clinic ID below.');
+          return;
+        }
       }
       if (!hasNavigatedRef.current) frame = requestAnimationFrame(scan);
     };
@@ -82,6 +88,11 @@ export default function ScanPage() {
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error('Open this page over HTTPS to use the camera, or enter the clinic ID below.');
         }
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) throw new Error('Camera scanning is unavailable. Enter the clinic ID below.');
+        ctx = context;
+        decode = (await import('jsqr')).default;
+        if (cancelled || hasNavigatedRef.current) return;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         });
@@ -262,7 +273,6 @@ export default function ScanPage() {
               type="submit"
               className="btn btn-primary"
               style={{ width: 'auto', padding: '10px 18px', fontSize: '0.9rem' }}
-              disabled={!manualCode.trim()}
             >
               Go
             </button>

@@ -390,9 +390,8 @@ export default function LocationDetailPage() {
             onClick={handleCheckIn}
             className="btn btn-primary"
             disabled={
-              submittingCheckIn || 
-              isGpsLoading || 
-              (isLoggedIn && isGpsRestricted)
+              submittingCheckIn ||
+              (isLoggedIn && (isGpsLoading || isGpsRestricted))
             }
           >
             {ctaText}
