@@ -38,11 +38,26 @@ const activeAnonKey = isSupabaseConfigured ? supabaseAnonKey : 'placeholder-anon
 export const supabase = createClient(activeUrl, activeAnonKey);
 
 export const getSupabaseAdmin = () => {
-  if (!isSupabaseConfigured || !supabaseServiceKey || supabaseServiceKey.includes('your-service-role-key')) {
-    console.warn('Supabase Admin requested but credentials (URL/service role key) are missing.');
+  if (
+    !isSupabaseConfigured ||
+    !supabaseServiceKey ||
+    supabaseServiceKey.includes('your-service-role-key') ||
+    supabaseServiceKey.startsWith('SK')
+  ) {
+    console.warn('Supabase Admin requested but credentials (URL/service role key) are missing or invalid.');
     return null;
   }
   return createClient(supabaseUrl, supabaseServiceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+};
+
+export const createStatelessSupabaseClient = () => {
+  if (!isSupabaseConfigured) return null;
+  return createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
