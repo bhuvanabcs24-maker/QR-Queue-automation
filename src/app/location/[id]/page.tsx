@@ -69,7 +69,12 @@ export default function LocationDetailPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
         setIsLoggedIn(true);
-        setUserPhone(session.user.phone || 'Verified User');
+        setUserPhone(
+          session.user.user_metadata?.phone_number ||
+          session.user.phone ||
+          session.user.email ||
+          'Verified User'
+        );
         setUserId(session.user.id);
       }
     }

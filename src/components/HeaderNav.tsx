@@ -4,7 +4,6 @@ import { useState, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { User, LogOut, Phone, ShieldCheck, ChevronDown, UserCheck, X, Stethoscope } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 
 export default function HeaderNav() {
   const pathname = usePathname();
@@ -24,19 +23,20 @@ export default function HeaderNav() {
         return;
       }
 
+      const { supabase, isSupabaseConfigured } = await import('@/lib/supabase');
       if (isSupabaseConfigured) {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
           const fullName = session.user.user_metadata?.full_name || 'Registered User';
-          const phoneNum = session.user.phone || '+91 User';
+          const contact = session.user.user_metadata?.phone_number || session.user.phone || session.user.email || 'Verified User';
           setUserName(fullName);
-          setUserPhone(phoneNum);
+          setUserPhone(contact);
         }
       }
     };
 
     setShowModal(false);
-    checkUser();
+    void checkUser().catch(() => { setUserName(null); setUserPhone(null); });
   }, [pathname]);
 
   useEffect(() => {
@@ -58,6 +58,7 @@ export default function HeaderNav() {
     localStorage.removeItem('user_phone');
     localStorage.removeItem('demo_active_check_in');
     localStorage.removeItem('active_queue');
+    const { supabase, isSupabaseConfigured } = await import('@/lib/supabase');
     if (isSupabaseConfigured) {
       await supabase.auth.signOut();
     }

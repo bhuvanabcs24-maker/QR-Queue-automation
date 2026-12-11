@@ -53,7 +53,12 @@ export default function LandingPage() {
       } else {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
-          setUserPhone(session.user.phone || 'Verified User');
+          setUserPhone(
+            session.user.user_metadata?.phone_number ||
+            session.user.phone ||
+            session.user.email ||
+            'Verified User'
+          );
           // Query active checkin for this user
           const { data } = await supabase
             .from('queue_events')
