@@ -104,7 +104,7 @@ export default function LoginPage() {
           }
         }
 
-        const serverError = res.status === 503 ? await res.json().catch(() => null) : null;
+        const serverError = !res.ok ? await res.json().catch(() => null) : null;
         // Fallback: try Supabase Anonymous sign-in if enabled in the project
         const { data: anonData, error: anonError } = await supabase.auth.signInAnonymously({
           options: {
@@ -123,8 +123,8 @@ export default function LoginPage() {
 
         throw new Error(
           serverError?.error
-            ? `${serverError.error} Set SUPABASE_SERVICE_ROLE_KEY (sb_secret_...) or enable Anonymous Sign-Ins in Supabase.`
-            : anonError?.message || 'Unable to start Supabase session.'
+            ? `${serverError.error} Add your Supabase sb_secret_... key to SUPABASE_SERVICE_ROLE_KEY (or enable Anonymous Sign-Ins in Supabase).`
+            : `${anonError?.message || 'Unable to start Supabase session.'} Add your Supabase sb_secret_... key to SUPABASE_SERVICE_ROLE_KEY or enable Anonymous Sign-Ins in Supabase Auth settings.`
         );
       } else {
         localStorage.setItem('demo_authenticated_name', userName.trim());
