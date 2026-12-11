@@ -154,9 +154,10 @@ export async function registerNewVenue(venue: Omit<Venue, 'id'> & { id?: string 
   };
 
   if (isSupabaseConfigured) {
-    const { error } = await supabase
-      .from('locations')
-      .insert({
+    const response = await fetch('/api/venues', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         id: fullVenue.id,
         name: fullVenue.name,
         category: fullVenue.category,
@@ -165,8 +166,12 @@ export async function registerNewVenue(venue: Omit<Venue, 'id'> & { id?: string 
         lng: fullVenue.lng,
         geofence_radius_m: fullVenue.geofence_radius_m,
         avg_service_time_minutes: fullVenue.avg_service_time_minutes,
-      });
-    if (error) throw new Error('Venue registration failed. Check your connection and venue registration permissions.');
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(payload?.error || 'Venue registration failed. Check your connection and server configuration.');
+    }
   }
 
   if (typeof window !== 'undefined') {
