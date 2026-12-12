@@ -278,9 +278,14 @@ export default function LocationDetailPage() {
 
   if (!location) {
     return (
-      <div className="app-content" style={{ justifyContent: 'center', alignItems: 'center' }}>
-        <p>Location not found.</p>
-        <Link href="/" className="btn btn-secondary" style={{ marginTop: '16px' }}>Back to Home</Link>
+      <div className="app-content" style={{ justifyContent: 'center', alignItems: 'center', textAlign: 'center' }}>
+        <p style={{ fontWeight: 700, fontSize: '1.1rem' }}>Location not found.</p>
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', maxWidth: '340px' }}>
+          {!isSupabaseConfigured
+            ? `This deployment is in Demo Mode (local storage only), so clinic "${locationId}" created on another device is not available here.`
+            : `Clinic "${locationId}" could not be found in the connected database.`}
+        </p>
+        <Link href="/" className="btn btn-secondary" style={{ marginTop: '16px', width: 'auto' }}>Back to Home</Link>
       </div>
     );
   }
