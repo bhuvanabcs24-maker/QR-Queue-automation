@@ -1,11 +1,14 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { MapPin, Navigation, ArrowLeft, PlusCircle, QrCode, ShieldCheck, Clock, Search } from 'lucide-react';
 import { validCoordinates } from '@/lib/geofence';
 import { registerNewVenue } from '@/lib/venueStore';
+
+const VenuePickerMap = dynamic(() => import('@/components/VenuePickerMap'), { ssr: false });
 
 export default function RegisterVenuePage() {
   const router = useRouter();
@@ -29,7 +32,7 @@ export default function RegisterVenuePage() {
     setInfoMsg('');
 
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(queryAddress)}`);
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(queryAddress)}`);
       const data = await res.json();
 
       if (data && data.length > 0) {
@@ -37,12 +40,15 @@ export default function RegisterVenuePage() {
         const foundLng = Number(parseFloat(data[0].lon).toFixed(6));
         setLat(foundLat);
         setLng(foundLng);
-        setInfoMsg(`📍 Auto-filled coordinates from address: (${foundLat}, ${foundLng})`);
+        const label = typeof data[0].display_name === 'string' ? data[0].display_name : `${foundLat}, ${foundLng}`;
+        setInfoMsg(`📍 Matched "${label}". Check the map pin below and adjust if needed.`);
         setGeocoding(false);
         return true;
       }
+      setErrorMsg('Address not found. Tap "Use My Location" or click your clinic on the map below.');
     } catch (err) {
       console.warn('Geocoding error:', err);
+      setErrorMsg('Could not look up that address. Tap "Use My Location" or click your clinic on the map.');
     }
 
     setGeocoding(false);
@@ -55,15 +61,21 @@ export default function RegisterVenuePage() {
     setInfoMsg('');
 
     const success = (pos: GeolocationPosition) => {
-      if (pos.coords.accuracy > radius / 2 || !Number.isFinite(pos.coords.accuracy)) {
+      if (!Number.isFinite(pos.coords.accuracy) || pos.coords.accuracy > 500) {
         setLoadingGps(false);
-        setErrorMsg('GPS is too imprecise for this venue radius. Retry outdoors, search the address, or enter the venue coordinates.');
+        setErrorMsg(`GPS accuracy (±${Math.round(pos.coords.accuracy || 0)} m) is too coarse (likely desktop/IP location). Register from your phone at the clinic or tap your building on the map below.`);
         return;
       }
-      setLat(Number(pos.coords.latitude.toFixed(6)));
-      setLng(Number(pos.coords.longitude.toFixed(6)));
+      const nextLat = Number(pos.coords.latitude.toFixed(6));
+      const nextLng = Number(pos.coords.longitude.toFixed(6));
+      setLat(nextLat);
+      setLng(nextLng);
       setLoadingGps(false);
-      setInfoMsg(`GPS coordinates acquired (±${Math.ceil(pos.coords.accuracy)} m).`);
+      if (pos.coords.accuracy > radius / 2) {
+        setInfoMsg(`📍 Approximate location set (±${Math.ceil(pos.coords.accuracy)} m). Drag the map pin onto your exact building if needed.`);
+      } else {
+        setInfoMsg(`📍 GPS coordinates acquired (±${Math.ceil(pos.coords.accuracy)} m).`);
+      }
     };
 
     const failure = () => {
@@ -195,10 +207,9 @@ export default function RegisterVenuePage() {
             <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 type="text"
-                placeholder="e.g. Main Road, Anavatti"
+                placeholder="e.g. Main Road, Basavanagudi, Bengaluru"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                onBlur={() => address && geocodeAddress(address)}
                 style={{ flex: 1, padding: '12px 14px', background: '#f4f7f6', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-primary)', outline: 'none' }}
                 required
               />
@@ -254,6 +265,21 @@ export default function RegisterVenuePage() {
                 />
               </div>
             </div>
+
+            <p style={{ fontSize: '0.75rem', color: '#516672', margin: 0 }}>
+              Click anywhere on the map or drag the pin to set the exact clinic entrance & geofence circle:
+            </p>
+            <VenuePickerMap
+              lat={lat}
+              lng={lng}
+              radius={Number(radius)}
+              onSelect={(pickedLat, pickedLng) => {
+                setLat(pickedLat);
+                setLng(pickedLng);
+                setErrorMsg('');
+                setInfoMsg(`📍 Pin set on map: (${pickedLat}, ${pickedLng})`);
+              }}
+            />
           </div>
 
           <div style={{ display: 'flex', gap: '12px' }}>
