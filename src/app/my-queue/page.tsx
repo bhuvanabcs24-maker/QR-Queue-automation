@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { recordUserServed } from '@/lib/venueStore';
+import { VisitType, predictQueueWait } from '@/lib/waitTimeModel';
 import { Bell, CheckCircle2, AlertTriangle, Navigation, MapPin } from 'lucide-react';
 
 interface ActiveCheckIn {
@@ -17,6 +18,9 @@ interface ActiveCheckIn {
   gps_verified: boolean;
   position: number;
   avg_wait_minutes: number;
+  wait_range?: string;
+  doctor_id?: string;
+  visit_type?: VisitType;
   service_minutes?: number;
   lat?: number;
   lng?: number;
@@ -155,6 +159,22 @@ export default function MyQueuePage() {
         if (!active()) return;
         if (position == null) { setCheckIn(null); return; }
         const avgServiceTime = event.locations?.avg_service_time_minutes || 10;
+        let doctorId: string | undefined;
+        let visitType: VisitType | undefined;
+        try {
+          const ctx = JSON.parse(localStorage.getItem('preferred_wait_context') || 'null');
+          if (ctx) {
+            doctorId = ctx.doctorId;
+            visitType = ctx.visitType;
+          }
+        } catch {}
+
+        const pred = predictQueueWait({
+          peopleAhead: Math.max(0, position - 1),
+          doctorId,
+          visitType,
+          clinicBaseMinutes: avgServiceTime,
+        });
 
         setCheckIn({
           id: event.id,
@@ -163,7 +183,11 @@ export default function MyQueuePage() {
           created_at: event.created_at,
           gps_verified: event.gps_verified || false,
           position: position,
-          avg_wait_minutes: (position - 1) * avgServiceTime,
+          avg_wait_minutes: pred.expectedMinutes,
+          wait_range: pred.rangeLabel,
+          doctor_id: doctorId,
+          visit_type: visitType,
+          service_minutes: avgServiceTime,
           lat: event.locations?.lat,
           lng: event.locations?.lng,
         });
@@ -232,10 +256,17 @@ export default function MyQueuePage() {
       handleQueueAction('check_out');
     } else {
       const newPos = checkIn.position - 1;
+      const pred = predictQueueWait({
+        peopleAhead: Math.max(0, newPos - 1),
+        doctorId: checkIn.doctor_id,
+        visitType: checkIn.visit_type,
+        clinicBaseMinutes: checkIn.service_minutes,
+      });
       const updatedCheckIn = {
         ...checkIn,
         position: newPos,
-        avg_wait_minutes: Math.round((newPos - 1) * (checkIn.service_minutes ?? checkIn.avg_wait_minutes / checkIn.position)),
+        avg_wait_minutes: pred.expectedMinutes,
+        wait_range: pred.rangeLabel,
       };
       localStorage.setItem('demo_active_check_in', JSON.stringify(updatedCheckIn));
       setCheckIn(updatedCheckIn);
@@ -316,11 +347,13 @@ export default function MyQueuePage() {
 
         {/* Live Wait Countdown Hero */}
         <div className="card glass estimate-display" style={{ border: isNextInLine ? '2px solid #08776b' : '1px solid var(--border-color)' }}>
-          <span className="form-label" style={{ fontSize: '0.8rem' }}>Estimated Remaining Wait</span>
-          <div className="estimate-number">
-            {checkIn.avg_wait_minutes}
+          <span className="form-label" style={{ fontSize: '0.8rem' }}>ML Estimated Remaining Wait</span>
+          <div className="estimate-number" style={{ fontSize: 'clamp(2.4rem, 7vw, 3.8rem)' }}>
+            {checkIn.wait_range || `${checkIn.avg_wait_minutes} min`}
           </div>
-          <span className="estimate-unit" style={{ display: 'block', fontSize: '1rem', marginTop: '4px' }}>minutes</span>
+          <span className="estimate-unit" style={{ display: 'block', fontSize: '0.95rem', marginTop: '6px' }}>
+            ~{checkIn.avg_wait_minutes} min expected (85% confidence range)
+          </span>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <span className="badge" style={{ fontSize: '0.9rem', padding: '6px 14px', background: isNextInLine ? '#08776b' : 'var(--accent)', color: 'var(--text-primary)', fontWeight: 800 }}>
               👤 Queue Position: #{checkIn.position} {isNextInLine ? '(NEXT UP!)' : ''}

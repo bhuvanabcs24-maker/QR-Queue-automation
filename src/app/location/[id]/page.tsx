@@ -7,6 +7,7 @@ import { patientHeaders } from '@/lib/queueRequest';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { calculateDistance, classifyFix, validCoordinates } from '@/lib/geofence';
 import { findVenueById } from '@/lib/venueStore';
+import { DOCTORS, VISIT_TYPES, VisitType, getWaitModelBenchmark, predictQueueWait } from '@/lib/waitTimeModel';
 
 interface Location {
   id: string;
@@ -47,6 +48,8 @@ export default function LocationDetailPage() {
   const [submittingCheckIn, setSubmittingCheckIn] = useState(false);
   const [error, setError] = useState('');
   const [isDemoMode, setIsDemoMode] = useState(false);
+  const [doctorId, setDoctorId] = useState(DOCTORS[0].id);
+  const [visitType, setVisitType] = useState<VisitType>('routine');
 
   useEffect(() => {
     setIsDemoMode(!isSupabaseConfigured);
@@ -97,9 +100,15 @@ export default function LocationDetailPage() {
           }
         }
         
+        const queuePred = predictQueueWait({
+          peopleAhead: currentQueue,
+          doctorId,
+          visitType,
+          clinicBaseMinutes: matchedLoc.avg_service_time_minutes,
+        });
         setEstimate({
           current_queue_length: currentQueue,
-          avg_wait_minutes: Math.round(currentQueue * matchedLoc.avg_service_time_minutes)
+          avg_wait_minutes: queuePred.expectedMinutes,
         });
         
         setLoading(false);
@@ -118,9 +127,16 @@ export default function LocationDetailPage() {
         const matchedLoc = findVenueById(locationId);
         setLocation(matchedLoc ?? null);
         if (!matchedLoc) return;
+        const fallbackLen = matchedLoc.current_queue_length ?? 2;
+        const fallbackPred = predictQueueWait({
+          peopleAhead: fallbackLen,
+          doctorId,
+          visitType,
+          clinicBaseMinutes: matchedLoc.avg_service_time_minutes,
+        });
         setEstimate({
-          current_queue_length: matchedLoc.current_queue_length ?? 2,
-          avg_wait_minutes: Math.round((matchedLoc.current_queue_length ?? 2) * matchedLoc.avg_service_time_minutes)
+          current_queue_length: fallbackLen,
+          avg_wait_minutes: fallbackPred.expectedMinutes,
         });
         setLoading(false);
         return;
@@ -136,9 +152,16 @@ export default function LocationDetailPage() {
         .single();
 
       if (estData) {
+        const qLen = estData.current_queue_length || 0;
+        const estPred = predictQueueWait({
+          peopleAhead: qLen,
+          doctorId,
+          visitType,
+          clinicBaseMinutes: locData.avg_service_time_minutes,
+        });
         setEstimate({
-          current_queue_length: estData.current_queue_length || 0,
-          avg_wait_minutes: Number(estData.avg_wait_minutes) || 0
+          current_queue_length: qLen,
+          avg_wait_minutes: qLen > 0 ? estPred.expectedMinutes : 0,
         });
       } else {
         setEstimate({ current_queue_length: 0, avg_wait_minutes: 0 });
@@ -219,6 +242,13 @@ export default function LocationDetailPage() {
           router.push('/my-queue');
           return;
         }
+        const checkInPred = predictQueueWait({
+          peopleAhead: estimate.current_queue_length,
+          doctorId,
+          visitType,
+          clinicBaseMinutes: location.avg_service_time_minutes,
+        });
+        localStorage.setItem('preferred_wait_context', JSON.stringify({ doctorId, visitType }));
         const newCheckIn = {
           id: 'demo-checkin-id-' + Math.random().toString(36).substr(2, 9),
           location_id: location.id,
@@ -230,7 +260,10 @@ export default function LocationDetailPage() {
           lng: location.lng,
           position: estimate.current_queue_length + 1,
           service_minutes: location.avg_service_time_minutes,
-          avg_wait_minutes: estimate.current_queue_length * location.avg_service_time_minutes
+          avg_wait_minutes: checkInPred.expectedMinutes,
+          wait_range: checkInPred.rangeLabel,
+          doctor_id: doctorId,
+          visit_type: visitType,
         };
         localStorage.setItem('demo_active_check_in', JSON.stringify(newCheckIn));
         setSubmittingCheckIn(false);
@@ -238,6 +271,7 @@ export default function LocationDetailPage() {
         return;
       }
 
+      localStorage.setItem('preferred_wait_context', JSON.stringify({ doctorId, visitType }));
       // Secure Server Check-In API Route trigger
       const response = await fetch('/api/checkin', {
         method: 'POST',
@@ -290,6 +324,14 @@ export default function LocationDetailPage() {
     );
   }
 
+  const mlPrediction = predictQueueWait({
+    peopleAhead: estimate.current_queue_length,
+    doctorId,
+    visitType,
+    clinicBaseMinutes: location.avg_service_time_minutes,
+  });
+  const benchmark = getWaitModelBenchmark();
+
   // Determine button state and label
   const isGpsRestricted = gpsStatus === 'success' && !withinGeofence;
   const isGpsLoading = ['idle', 'loading', 'uncertain'].includes(gpsStatus);
@@ -326,14 +368,49 @@ export default function LocationDetailPage() {
 
         {/* Wait Estimate Hero Display */}
         <div className="card glass estimate-display">
-          <span className="form-label" style={{ fontSize: '0.8rem' }}>Estimated Wait Time</span>
-          <div className="estimate-number">
-            {estimate.avg_wait_minutes}
-          </div>
-          <span className="estimate-unit" style={{ display: 'block', fontSize: '1rem', marginTop: '4px' }}>minutes</span>
-          <span className="badge badge-success">
-            👥 {estimate.current_queue_length} {estimate.current_queue_length === 1 ? 'person' : 'people'} in queue
+          <span className="form-label" style={{ fontSize: '0.8rem' }}>
+            ML Predicted Wait ({mlPrediction.confidencePercent}% confidence range)
           </span>
+          <div className="estimate-number" style={{ fontSize: 'clamp(2.4rem, 7vw, 3.8rem)' }}>
+            {mlPrediction.rangeLabel}
+          </div>
+          <span className="estimate-unit" style={{ display: 'block', fontSize: '0.9rem', marginTop: '6px' }}>
+            ~{mlPrediction.expectedMinutes} min expected · {mlPrediction.perPatientMinutes} min/pt ({mlPrediction.timeWindowLabel}, {mlPrediction.dayLabel})
+          </span>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <span className="badge badge-success">
+              👥 {estimate.current_queue_length} {estimate.current_queue_length === 1 ? 'person' : 'people'} in queue
+            </span>
+            <span className="badge" style={{ background: '#fff', color: 'var(--text-secondary)', border: '1px solid var(--border-color)' }}>
+              ML MAE {benchmark.ml.maeMinutes}m vs {benchmark.naive.maeMinutes}m naive ({benchmark.maeImprovementPct}% better)
+            </span>
+          </div>
+        </div>
+
+        {/* Doctor & Visit Type Personalization */}
+        <div className="card glass" style={{ padding: '16px', gap: '12px', fontSize: '0.85rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <h3 style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>Customize Prediction</h3>
+            <Link href="/analytics" style={{ fontSize: '0.78rem', fontWeight: 650 }}>Accuracy report →</Link>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+            <label className="form-group">
+              <span className="form-label" style={{ fontSize: '0.78rem' }}>Doctor</span>
+              <select className="input-field" style={{ padding: '9px 10px' }} value={doctorId} onChange={(e) => setDoctorId(e.target.value)}>
+                {DOCTORS.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="form-group">
+              <span className="form-label" style={{ fontSize: '0.78rem' }}>Visit Type</span>
+              <select className="input-field" style={{ padding: '9px 10px' }} value={visitType} onChange={(e) => setVisitType(e.target.value as VisitType)}>
+                {VISIT_TYPES.map((v) => (
+                  <option key={v.type} value={v.type}>{v.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* GPS Verification Status Card */}

@@ -6,14 +6,16 @@ import { useRouter } from 'next/navigation';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { calculateDistance } from '@/lib/geofence';
 import { getAllVenues } from '@/lib/venueStore';
+import { getWaitModelBenchmark, predictQueueWait } from '@/lib/waitTimeModel';
 import dynamic from 'next/dynamic';
-import { ArrowRight, Building2, Search, ScanLine, MapPin, Plus } from 'lucide-react';
+import { ArrowRight, BarChart3, Building2, Search, ScanLine, MapPin, Plus } from 'lucide-react';
 
 const VenueMap = dynamic(() => import('@/components/VenueMap'), { ssr: false });
 
 interface LocationEstimate {
   current_queue_length: number;
   avg_wait_minutes: number;
+  range_label: string;
 }
 
 interface Location {
@@ -81,13 +83,21 @@ export default function LandingPage() {
   }, []);
 
   const fetchLocations = async () => {
-    const local = getAllVenues().map(v => ({
-      ...v,
-      estimate: {
-        current_queue_length: v.current_queue_length ?? 0,
-        avg_wait_minutes: Math.round((v.current_queue_length ?? 0) * v.avg_service_time_minutes),
-      },
-    }));
+    const local = getAllVenues().map(v => {
+      const queueLen = v.current_queue_length ?? 0;
+      const pred = predictQueueWait({
+        peopleAhead: queueLen,
+        clinicBaseMinutes: v.avg_service_time_minutes,
+      });
+      return {
+        ...v,
+        estimate: {
+          current_queue_length: queueLen,
+          avg_wait_minutes: pred.expectedMinutes,
+          range_label: pred.rangeLabel,
+        },
+      };
+    });
     if (!isSupabaseConfigured) {
       setLocations(local);
       setLoading(false);
@@ -108,6 +118,11 @@ export default function LandingPage() {
 
       const mappedLocations: Location[] = (locData || []).map((loc) => {
         const est = estData?.find((e) => e.location_id === loc.id);
+        const queueLen = est?.current_queue_length || 0;
+        const pred = predictQueueWait({
+          peopleAhead: queueLen,
+          clinicBaseMinutes: loc.avg_service_time_minutes || undefined,
+        });
         return {
           id: loc.id,
           name: loc.name,
@@ -115,13 +130,11 @@ export default function LandingPage() {
           category: loc.category || '',
           lat: loc.lat,
           lng: loc.lng,
-          estimate: est ? {
-            current_queue_length: est.current_queue_length || 0,
-            avg_wait_minutes: est.avg_wait_minutes || 0
-          } : {
-            current_queue_length: 0,
-            avg_wait_minutes: 0
-          }
+          estimate: {
+            current_queue_length: queueLen,
+            avg_wait_minutes: queueLen > 0 ? pred.expectedMinutes : 0,
+            range_label: queueLen > 0 ? pred.rangeLabel : '0–2 min',
+          },
         };
       });
 
@@ -191,13 +204,15 @@ export default function LandingPage() {
     window.location.reload();
   };
 
-  const getWaitBadge = (minutes: number) => {
+  const getWaitBadge = (minutes: number, rangeLabel?: string) => {
     if (minutes === 0) return <span className="badge badge-success">No Queue</span>;
-    if (minutes < 20) return <span className="badge badge-success">~{minutes} min wait</span>;
-    if (minutes < 45) return <span className="badge badge-warning">~{minutes} min wait</span>;
-    return <span className="badge badge-danger">~{minutes} min wait</span>;
+    const text = rangeLabel ? `${rangeLabel} wait` : `~${minutes} min wait`;
+    if (minutes < 20) return <span className="badge badge-success">{text}</span>;
+    if (minutes < 45) return <span className="badge badge-warning">{text}</span>;
+    return <span className="badge badge-danger">{text}</span>;
   };
 
+  const benchmark = getWaitModelBenchmark();
   const filteredLocations = getProcessedLocations();
 
   return (
@@ -230,6 +245,17 @@ export default function LandingPage() {
           <h2><MapPin size={19}/> Clinic map</h2>
           <VenueMap venues={filteredLocations} userLat={userLocation?.lat} userLng={userLocation?.lng} />
           <Link className="register-link" href="/venue/register"><Plus size={16}/> Register a venue</Link>
+          <div style={{ marginTop: '14px', padding: '12px', borderRadius: '10px', background: '#f0f5f3', border: '1px solid var(--border-color)', fontSize: '0.82rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--accent)' }}>
+              <BarChart3 size={15} /> ML Wait Model ({benchmark.maeImprovementPct}% lower MAE)
+            </div>
+            <p style={{ marginTop: '4px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+              MAE: <strong>{benchmark.ml.maeMinutes} min</strong> vs <strong>{benchmark.naive.maeMinutes} min</strong> naive baseline ({benchmark.ml.withinFiveMinPct}% within ±5m).
+            </p>
+            <Link href="/analytics" style={{ display: 'inline-block', marginTop: '6px', fontWeight: 650, fontSize: '0.8rem' }}>
+              View model accuracy &amp; simulator →
+            </Link>
+          </div>
         </aside>
         <section className="directory-list">
           <div className="section-title"><h2>Clinic directory</h2><span>{loading ? 'Loading…' : `${filteredLocations.length} locations`}</span></div>
@@ -272,7 +298,7 @@ export default function LandingPage() {
                     </p>
                     
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px' }}>
-                      {getWaitBadge(loc.estimate?.avg_wait_minutes || 0)}
+                      {getWaitBadge(loc.estimate?.avg_wait_minutes || 0, loc.estimate?.range_label)}
                       
                       {loc.distance !== undefined && (
                         <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>

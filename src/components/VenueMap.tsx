@@ -4,7 +4,9 @@ import { useEffect, useRef } from 'react';
 import type { Venue } from '@/lib/venueStore';
 
 interface VenueMapProps {
-  venues: (Pick<Venue, 'id' | 'name' | 'address' | 'category' | 'lat' | 'lng'> & { estimate?: { avg_wait_minutes: number; current_queue_length: number } })[];
+  venues: (Pick<Venue, 'id' | 'name' | 'address' | 'category' | 'lat' | 'lng'> & {
+    estimate?: { avg_wait_minutes: number; range_label?: string; current_queue_length: number };
+  })[];
   userLat?: number;
   userLng?: number;
 }
@@ -77,7 +79,9 @@ export default function VenueMap({ venues, userLat, userLng }: VenueMapProps) {
         const address = document.createElement('p');
         address.textContent = [v.category, v.address].filter(Boolean).join(' · ');
         const wait = document.createElement('p');
-        wait.textContent = v.estimate ? `${v.estimate.avg_wait_minutes} min wait · ${v.estimate.current_queue_length} in line` : 'Wait estimate unavailable';
+        wait.textContent = v.estimate
+          ? `${v.estimate.range_label || `${v.estimate.avg_wait_minutes} min`} wait · ${v.estimate.current_queue_length} in line`
+          : 'Wait estimate unavailable';
         const link = document.createElement('a');
         link.href = `/location/${encodeURIComponent(v.id)}`;
         link.textContent = 'Open clinic →';
