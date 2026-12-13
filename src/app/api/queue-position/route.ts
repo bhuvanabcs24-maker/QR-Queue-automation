@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { closeStaleTicket, isTicketStale } from '@/lib/staleTickets';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,8 +22,12 @@ export async function GET(request: Request) {
     .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle();
   if (error) return NextResponse.json({ error: 'Queue unavailable.' }, { status: 503 });
   if (own?.event_type !== 'check_in') return NextResponse.json({ position: null });
+  if (isTicketStale(own.created_at)) {
+    await closeStaleTicket(db, { id: own.id, location_id: clinic, user_id: user.id }).catch(() => {});
+    return NextResponse.json({ position: null, auto_closed: 'expired' });
+  }
 
-  const latest = new Map<string, { id: string; created_at: string; event_type: string }>();
+  const latest = new Map<string, { id: string; user_id: string; created_at: string; event_type: string }>();
   const pageSize = 500;
   const cutoff = new Date().toISOString();
   for (let offset = 0; ; offset += pageSize) {
@@ -33,6 +38,17 @@ export async function GET(request: Request) {
     for (const event of page.data) latest.set(event.user_id, event);
     if (page.data.length < pageSize) break;
   }
+
+  // Expire any stale check_in tickets from earlier in the day so they don't inflate position
+  const stalePromises: Promise<unknown>[] = [];
+  for (const event of Array.from(latest.values())) {
+    if (event.event_type === 'check_in' && isTicketStale(event.created_at)) {
+      latest.delete(event.user_id);
+      stalePromises.push(closeStaleTicket(db, { id: event.id, location_id: clinic, user_id: event.user_id }).catch(() => {}));
+    }
+  }
+  if (stalePromises.length > 0) await Promise.all(stalePromises);
+
   const ticket = latest.get(user.id);
   let position: number | null = null;
   if (ticket?.event_type === 'check_in') {

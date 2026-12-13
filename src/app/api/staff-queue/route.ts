@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { authenticatePatient } from '@/lib/patientApi';
+import { closeStaleTicket, isTicketStale } from '@/lib/staleTickets';
 import { createHash } from 'node:crypto';
 
 export const dynamic = 'force-dynamic';
@@ -24,7 +25,17 @@ async function staffQueue(request: Request, complete: boolean) {
     }
     if (page.data.length < 500) break;
   }
-  const tickets = Array.from(latest.entries()).filter(([, row]) => row.event_type === 'check_in');
+  const allCheckIns = Array.from(latest.entries()).filter(([, row]) => row.event_type === 'check_in');
+  const tickets: typeof allCheckIns = [];
+  const staleClosures: Promise<unknown>[] = [];
+  for (const entry of allCheckIns) {
+    if (isTicketStale(entry[1].created_at)) {
+      staleClosures.push(closeStaleTicket(auth.db, { id: entry[1].id, location_id: clinic, user_id: entry[0] }).catch(() => {}));
+    } else {
+      tickets.push(entry);
+    }
+  }
+  if (staleClosures.length > 0) await Promise.all(staleClosures);
   if (complete) {
     const body = await request.json().catch(() => null);
     const first = tickets[0];

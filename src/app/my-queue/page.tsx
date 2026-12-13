@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { patientHeaders } from '@/lib/queueRequest';
 import { calculateDistance } from '@/lib/geofence';
 import { useRouter } from 'next/navigation';
@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { recordUserServed } from '@/lib/venueStore';
 import { VisitType, predictQueueWait } from '@/lib/waitTimeModel';
+import { isTicketStale } from '@/lib/ticketExpiry';
 import { Bell, CheckCircle2, AlertTriangle, Navigation, MapPin } from 'lucide-react';
 
 interface ActiveCheckIn {
@@ -24,6 +25,7 @@ interface ActiveCheckIn {
   service_minutes?: number;
   lat?: number;
   lng?: number;
+  geofence_radius_m?: number;
 }
 
 export default function MyQueuePage() {
@@ -37,6 +39,9 @@ export default function MyQueuePage() {
   const [secondsSinceUpdate, setSecondsSinceUpdate] = useState(0);
   const [isNextNotified, setIsNextNotified] = useState(false);
   const [userDistance, setUserDistance] = useState<number | null>(null);
+  const [autoClosedReason, setAutoClosedReason] = useState<string | null>(null);
+  const farReadingsRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  const autoCheckoutTriggeredRef = useRef(false);
 
   useEffect(() => {
     setIsDemoMode(!isSupabaseConfigured);
@@ -91,16 +96,105 @@ export default function MyQueuePage() {
     }
   }, [checkIn?.position, isNextNotified]);
 
+  const handleQueueAction = useCallback(async (actionType: 'check_out' | 'cancel', options?: { silent?: boolean; autoMessage?: string }) => {
+    if (!checkIn) return;
+    setActionError('');
+    setSubmittingAction(true);
+
+    try {
+      if (!isSupabaseConfigured || checkIn.id.startsWith('demo-')) {
+        if (actionType === 'check_out' && checkIn.created_at) {
+          const elapsedMs = Date.now() - new Date(checkIn.created_at).getTime();
+          const elapsedMins = Math.max(1, Math.round(elapsedMs / 60000));
+          recordUserServed(checkIn.location_id, elapsedMins);
+        }
+
+        localStorage.removeItem('demo_active_check_in');
+        setCheckIn(null);
+        setSubmittingAction(false);
+        if (options?.autoMessage) {
+          setAutoClosedReason(options.autoMessage);
+        } else if (!options?.silent) {
+          router.push('/');
+        }
+        return;
+      }
+
+      const endpoint = actionType === 'check_out' ? '/api/checkout' : '/api/cancel';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: await patientHeaders(),
+        body: JSON.stringify({
+          queue_event_id: checkIn.id,
+          location_id: checkIn.location_id,
+        }),
+      });
+
+      if (!response.ok) throw new Error((await response.json()).error || 'Queue update failed.');
+
+      setCheckIn(null);
+      if (options?.autoMessage) {
+        setAutoClosedReason(options.autoMessage);
+      } else if (!options?.silent) {
+        router.push('/');
+      }
+    } catch (err) {
+      if (!options?.silent) {
+        setActionError(err instanceof Error ? err.message : 'Queue update failed.');
+      }
+      autoCheckoutTriggeredRef.current = false;
+      console.error(`Error performing ${actionType}:`, err);
+    } finally {
+      setSubmittingAction(false);
+    }
+  }, [checkIn, router]);
+
   const lat = checkIn?.lat;
   const lng = checkIn?.lng;
+  const geofenceRadius = checkIn?.geofence_radius_m ?? 150;
+  const gpsVerifiedTicket = checkIn?.gps_verified ?? false;
+  const checkInCreatedAt = checkIn?.created_at;
+
   useEffect(() => {
     setUserDistance(null);
+    farReadingsRef.current = { count: 0, lastAt: 0 };
+    autoCheckoutTriggeredRef.current = false;
     if (lat == null || lng == null || !navigator.geolocation) return;
+
+    const exitThreshold = Math.max(geofenceRadius * 2, 300);
     const watch = navigator.geolocation.watchPosition(pos => {
-      setUserDistance(Math.round(calculateDistance(pos.coords.latitude, pos.coords.longitude, lat, lng)));
+      const dist = Math.round(calculateDistance(pos.coords.latitude, pos.coords.longitude, lat, lng));
+      setUserDistance(dist);
+
+      // GPS-exit auto-checkout: only for GPS-verified tickets, >= 60s after check-in,
+      // with accurate GPS (<= 60m) and 2 consecutive far readings >= 10s apart.
+      const elapsedSinceCheckIn = checkInCreatedAt ? Date.now() - new Date(checkInCreatedAt).getTime() : 0;
+      if (
+        gpsVerifiedTicket &&
+        !autoCheckoutTriggeredRef.current &&
+        elapsedSinceCheckIn >= 60000 &&
+        Number.isFinite(pos.coords.accuracy) &&
+        pos.coords.accuracy <= 60
+      ) {
+        if (dist > exitThreshold) {
+          const now = Date.now();
+          if (farReadingsRef.current.count === 0 || now - farReadingsRef.current.lastAt >= 10000) {
+            farReadingsRef.current = { count: farReadingsRef.current.count + 1, lastAt: now };
+          }
+          if (farReadingsRef.current.count >= 2) {
+            autoCheckoutTriggeredRef.current = true;
+            void handleQueueAction('check_out', {
+              silent: true,
+              autoMessage: `You were automatically checked out after leaving the clinic area (${dist}m away).`,
+            });
+          }
+        } else {
+          farReadingsRef.current = { count: 0, lastAt: 0 };
+        }
+      }
     }, () => setUserDistance(null), { enableHighAccuracy: true, maximumAge: 0 });
     return () => navigator.geolocation.clearWatch(watch);
-  }, [lat, lng]);
+  }, [lat, lng, geofenceRadius, gpsVerifiedTicket, checkInCreatedAt, handleQueueAction]);
 
   const sendNextPatientNotification = (locationName: string) => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -123,6 +217,13 @@ export default function MyQueuePage() {
     const demoCheckIn = localStorage.getItem('demo_active_check_in');
     if (demoCheckIn) {
       const parsed = JSON.parse(demoCheckIn);
+      if (isTicketStale(parsed.created_at)) {
+        localStorage.removeItem('demo_active_check_in');
+        setCheckIn(null);
+        setAutoClosedReason('Your previous check-in expired automatically after 4 hours.');
+        setLoading(false);
+        return;
+      }
       setCheckIn(parsed);
       setSecondsSinceUpdate(0);
       setLoading(false);
@@ -139,7 +240,7 @@ export default function MyQueuePage() {
 
       const { data, error } = await supabase
         .from('queue_events')
-        .select('*, locations(name, avg_service_time_minutes, lat, lng)')
+        .select('*, locations(name, avg_service_time_minutes, lat, lng, geofence_radius_m)')
         .eq('user_id', session.user.id)
         .order('created_at', { ascending: false })
         .limit(1);
@@ -155,9 +256,16 @@ export default function MyQueuePage() {
           cache: 'no-store',
         });
         if (!response.ok) throw new Error('Queue position unavailable.');
-        const { position } = await response.json();
+        const posData = await response.json();
+        const { position } = posData;
         if (!active()) return;
-        if (position == null) { setCheckIn(null); return; }
+        if (position == null) {
+          setCheckIn(null);
+          if (posData.auto_closed === 'expired') {
+            setAutoClosedReason('Your previous check-in expired automatically after 4 hours.');
+          }
+          return;
+        }
         const avgServiceTime = event.locations?.avg_service_time_minutes || 10;
         let doctorId: string | undefined;
         let visitType: VisitType | undefined;
@@ -190,6 +298,7 @@ export default function MyQueuePage() {
           service_minutes: avgServiceTime,
           lat: event.locations?.lat,
           lng: event.locations?.lng,
+          geofence_radius_m: event.locations?.geofence_radius_m,
         });
       } else {
         setCheckIn(null);
@@ -201,50 +310,6 @@ export default function MyQueuePage() {
       console.error('Error loading active queue:', err);
     } finally {
       if (active()) setLoading(false);
-    }
-  };
-
-  const handleQueueAction = async (actionType: 'check_out' | 'cancel') => {
-    if (!checkIn) return;
-    setActionError('');
-    setSubmittingAction(true);
-
-    try {
-      if (!isSupabaseConfigured || checkIn.id.startsWith('demo-')) {
-    if (actionType === 'check_out' && checkIn.created_at) {
-      const elapsedMs = Date.now() - new Date(checkIn.created_at).getTime();
-      const elapsedMins = Math.max(1, Math.round(elapsedMs / 60000));
-      recordUserServed(checkIn.location_id, elapsedMins);
-    }
-
-        setTimeout(() => {
-          localStorage.removeItem('demo_active_check_in');
-          setCheckIn(null);
-          setSubmittingAction(false);
-          router.push('/');
-        }, 600);
-        return;
-      }
-
-      const endpoint = actionType === 'check_out' ? '/api/checkout' : '/api/cancel';
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: await patientHeaders(),
-        body: JSON.stringify({
-          queue_event_id: checkIn.id,
-          location_id: checkIn.location_id,
-        }),
-      });
-
-      if (!response.ok) throw new Error((await response.json()).error || 'Queue update failed.');
-
-      setCheckIn(null);
-      router.push('/');
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Queue update failed.');
-      console.error(`Error performing ${actionType}:`, err);
-    } finally {
-      setSubmittingAction(false);
     }
   };
 
@@ -287,10 +352,12 @@ export default function MyQueuePage() {
     return (
       <>
         <div className="queue-empty card glass">
-          <span className="empty-icon"><Navigation size={27}/></span>
-          <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>{refreshError ? 'Queue status unavailable' : 'No Active Check-In'}</h2>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '6px', maxWidth: '280px', lineHeight: '1.4' }}>
-            {refreshError || 'Scan a clinic QR code to get started.'}
+          <span className="empty-icon">{autoClosedReason ? <CheckCircle2 size={27}/> : <Navigation size={27}/>}</span>
+          <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>
+            {autoClosedReason ? 'Checked Out Automatically' : refreshError ? 'Queue status unavailable' : 'No Active Check-In'}
+          </h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '6px', maxWidth: '300px', lineHeight: '1.4' }}>
+            {autoClosedReason || refreshError || 'Scan a clinic QR code to get started.'}
           </p>
           <Link href="/" className="btn btn-primary" style={{ marginTop: '24px', width: 'auto' }}>
             Browse clinics

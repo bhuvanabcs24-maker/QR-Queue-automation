@@ -7,6 +7,7 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { calculateDistance } from '@/lib/geofence';
 import { getAllVenues } from '@/lib/venueStore';
 import { getWaitModelBenchmark, predictQueueWait } from '@/lib/waitTimeModel';
+import { isTicketStale } from '@/lib/ticketExpiry';
 import dynamic from 'next/dynamic';
 import { ArrowRight, BarChart3, Building2, Search, ScanLine, MapPin, Plus } from 'lucide-react';
 
@@ -50,7 +51,12 @@ export default function LandingPage() {
         // Check if there is an active checkin in local storage
         const demoCheckIn = localStorage.getItem('demo_active_check_in');
         if (demoCheckIn) {
-          setActiveCheckIn(JSON.parse(demoCheckIn));
+          const parsed = JSON.parse(demoCheckIn);
+          if (isTicketStale(parsed.created_at)) {
+            localStorage.removeItem('demo_active_check_in');
+          } else {
+            setActiveCheckIn(parsed);
+          }
         }
       } else {
         const { data: { session } } = await supabase.auth.getSession();
@@ -69,7 +75,7 @@ export default function LandingPage() {
             .order('created_at', { ascending: false })
             .limit(1);
 
-          if (data && data.length > 0 && data[0].event_type === 'check_in') {
+          if (data && data.length > 0 && data[0].event_type === 'check_in' && !isTicketStale(data[0].created_at)) {
             setActiveCheckIn(data[0]);
           }
         }

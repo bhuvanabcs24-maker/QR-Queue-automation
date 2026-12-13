@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { authenticatePatient } from '@/lib/patientApi';
 import { calculateDistance, classifyFix, validCoordinates } from '@/lib/geofence';
+import { closeStaleTicket, isTicketStale } from '@/lib/staleTickets';
 
 export async function POST(request: Request) {
   try {
@@ -17,12 +18,21 @@ export async function POST(request: Request) {
     const auth = await authenticatePatient(request);
     if (auth.response) return auth.response;
     const { db: supabaseAdmin, user } = auth;
-    const previous = await supabaseAdmin.from('queue_events').select('id,event_type,location_id')
+    const previous = await supabaseAdmin.from('queue_events').select('id,event_type,location_id,created_at')
       .eq('user_id', user.id).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle();
     if (previous.error) throw previous.error;
+    let activePreviousId = previous.data?.id;
     if (previous.data?.event_type === 'check_in') {
-      if (previous.data.location_id === location_id) return NextResponse.json({ success: true, event_id: previous.data.id });
-      return NextResponse.json({ error: 'Leave your active queue before joining another clinic.' }, { status: 409 });
+      if (isTicketStale(previous.data.created_at)) {
+        activePreviousId = await closeStaleTicket(supabaseAdmin, {
+          id: previous.data.id,
+          location_id: previous.data.location_id,
+          user_id: user.id,
+        });
+      } else {
+        if (previous.data.location_id === location_id) return NextResponse.json({ success: true, event_id: previous.data.id });
+        return NextResponse.json({ error: 'Leave your active queue before joining another clinic.' }, { status: 409 });
+      }
     }
 
     // 1. Fetch location coordinates and geofence boundary from DB
@@ -59,7 +69,7 @@ export async function POST(request: Request) {
       .from('queue_events')
       .insert({
         location_id,
-        id: createHash('sha256').update(`join:${user.id}:${previous.data?.id ?? 'first'}`).digest('hex').slice(0, 32),
+        id: createHash('sha256').update(`join:${user.id}:${activePreviousId ?? previous.data?.id ?? 'first'}`).digest('hex').slice(0, 32),
         user_id: user.id,
         event_type: 'check_in',
         gps_lat: lat,

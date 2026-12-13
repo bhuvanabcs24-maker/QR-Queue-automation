@@ -8,6 +8,7 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { calculateDistance, classifyFix, validCoordinates } from '@/lib/geofence';
 import { findVenueById } from '@/lib/venueStore';
 import { DOCTORS, VISIT_TYPES, VisitType, getWaitModelBenchmark, predictQueueWait } from '@/lib/waitTimeModel';
+import { isTicketStale } from '@/lib/ticketExpiry';
 
 interface Location {
   id: string;
@@ -95,7 +96,9 @@ export default function LocationDetailPage() {
         
         if (storedDemoCheckIn) {
           const checkIn = JSON.parse(storedDemoCheckIn);
-          if (checkIn.location_id === matchedLoc.id) {
+          if (isTicketStale(checkIn.created_at)) {
+            localStorage.removeItem('demo_active_check_in');
+          } else if (checkIn.location_id === matchedLoc.id) {
             currentQueue += 1;
           }
         }
@@ -238,9 +241,15 @@ export default function LocationDetailPage() {
       }
 
       if (!isSupabaseConfigured || locationId.startsWith('mock-')) {
-        if (localStorage.getItem('demo_active_check_in')) {
-          router.push('/my-queue');
-          return;
+        const existingDemo = localStorage.getItem('demo_active_check_in');
+        if (existingDemo) {
+          const parsedDemo = JSON.parse(existingDemo);
+          if (isTicketStale(parsedDemo.created_at)) {
+            localStorage.removeItem('demo_active_check_in');
+          } else {
+            router.push('/my-queue');
+            return;
+          }
         }
         const checkInPred = predictQueueWait({
           peopleAhead: estimate.current_queue_length,
@@ -258,6 +267,7 @@ export default function LocationDetailPage() {
           gps_verified: gpsVerified,
           lat: location.lat,
           lng: location.lng,
+          geofence_radius_m: location.geofence_radius_m,
           position: estimate.current_queue_length + 1,
           service_minutes: location.avg_service_time_minutes,
           avg_wait_minutes: checkInPred.expectedMinutes,
